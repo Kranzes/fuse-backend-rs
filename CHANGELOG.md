@@ -65,6 +65,10 @@
   `Vfs` passes them on, and answers with `getattr()` for the pseudo file system and for backends
   without `statx()`. `PassthroughFs` serves them with the host `statx()` on Linux, and `OverlayFs`
   forwards them to the layer that holds the file, like `getattr()`.
+- [343](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/343): `Server::set_request_timeout()` asks Linux 6.14 and later to
+  abort the connection when a request stays unanswered for longer than the
+  given number of seconds, through `FsOptions::REQUEST_TIMEOUT` and the new
+  `InitOut::request_timeout`.
 - [304](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/304): Give FreeBSD a verification path. The Linux wire-format ABI
   body moves out of `fuse_abi_linux.rs` into a shared `fuse_abi_wire.rs`
   (each per-OS prelude re-exports the libc names the body uses), and a new
@@ -256,6 +260,8 @@
 - [330](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/330): `FileSystem::notify_reply()` takes the retrieved data and returns nothing, which
   breaks file systems that implement it. `NotifyInvalEntryOut::padding` is now `flags`, as in the
   kernel.
+- [343](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/343): `InitOut::unused` is now `[u16; 11]`, because the new
+  `request_timeout` takes its first two bytes.
 - [325](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/325): The `fuse-backend-fusedev` `uring` transport uses io-uring 0.6 instead of 0.5,
   and depends on it only on Linux.
 - [324](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/324): `fuse-backend-core` uses bitflags 2 instead of 1. The flag types (`FsOptions`,
