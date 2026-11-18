@@ -28,7 +28,7 @@ on:
       suite:
         description: 'e2e suite to run'
         type: choice
-        options: [all, xfstests-passthrough, xfstests-overlay, unionmount, hardlink]
+        options: [all, xfstests-passthrough, xfstests-passthrough-modes, xfstests-overlay, unionmount, hardlink]
         default: all
   schedule:
     # Nightly, staggered after rust.yml's full-matrix run (03:10 UTC);
@@ -64,10 +64,61 @@ jobs:
       run: |
         cargo build --release -p passthrough
         sudo install -t /usr/sbin/ -m 700 ./target/release/passthrough
+    # A full run takes about 30 minutes. A timeout on the step rather than the
+    # job lets the daemon log step still run.
     - name: Setup and run xfstest
+      timeout-minutes: 45
       run: |
         cd $GITHUB_WORKSPACE
-        sudo ./tests/scripts/xfstests_pathr.sh
+        sudo ./tests/scripts/xfstests_pathr.sh default
+    # The mount helper starts the daemon in the background, so only the log
+    # shows why a daemon failed to start. A job that fails before the first
+    # mount has no log.
+    - name: Show the daemon log
+      if: failure()
+      run: if [ -f /tmp/testpassthrough.log ]; then sudo tail -n 200 /tmp/testpassthrough.log; fi
+
+  # The other daemon modes of xfstests_pathr.sh, as a matrix. They run only
+  # nightly and on demand: each holds a runner for another half hour, and a
+  # matrix reports different check names when skipped and when run, so it
+  # can't be a required check of the merge queue.
+  xfstests_on_passthrough_modes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    if: >-
+      github.event_name == 'schedule'
+      || github.event.inputs.suite == 'all'
+      || github.event.inputs.suite == 'xfstests-passthrough-modes'
+    strategy:
+      fail-fast: false
+      matrix:
+        # See tests/scripts/xfstests_pathr.sh.
+        mode: [sync, async-tokio, async-tokio-uring, uring, no-writeback, kernel-passthrough]
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+    - name: Install Rust
+      uses: actions-rs/toolchain@v1
+      with:
+        profile: minimal
+        toolchain: stable
+        override: true
+    - name: Build passthrough binary
+      run: |
+        cargo build --release -p passthrough
+        sudo install -t /usr/sbin/ -m 700 ./target/release/passthrough
+    # The runners' kernel has FUSE-over-io_uring built in but off by default.
+    - name: Enable FUSE-over-io_uring
+      if: matrix.mode == 'uring'
+      run: echo 1 | sudo tee /sys/module/fuse/parameters/enable_uring
+    - name: Setup and run xfstest
+      timeout-minutes: 45
+      run: |
+        cd $GITHUB_WORKSPACE
+        sudo ./tests/scripts/xfstests_pathr.sh ${{ matrix.mode }}
+    - name: Show the daemon log
+      if: failure()
+      run: if [ -f /tmp/testpassthrough.log ]; then sudo tail -n 200 /tmp/testpassthrough.log; fi
 
   xfstests_on_overlayfs:
     runs-on: ubuntu-latest
