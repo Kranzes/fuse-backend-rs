@@ -251,6 +251,10 @@
   Its queues get `entries_per_queue` pool buffers, because a request keeps its buffer
   while its handler waits. A worker lets its runtime park every 64 requests, so the timers and
   tokio-uring IO that handlers wait for still run while requests keep coming.
+- [337](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/337): The passthrough test daemon takes `--serving sync|async|uring`, `--runtime
+  tokio|uring`, `--no-writeback` and `--kernel-passthrough`. CI also runs xfstests nightly with
+  `SyncFuseServing`, with `AsyncFuseServing` on tokio and on tokio-uring, with
+  `UringFuseServing`, without the writeback cache and with kernel passthrough.
 
 ### Changed
 - [330](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/330): `FileSystem::notify_reply()` takes the retrieved data and returns nothing, which
