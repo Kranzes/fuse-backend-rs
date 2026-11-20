@@ -65,6 +65,8 @@
   `Vfs` passes them on, and answers with `getattr()` for the pseudo file system and for backends
   without `statx()`. `PassthroughFs` serves them with the host `statx()` on Linux, and `OverlayFs`
   forwards them to the layer that holds the file, like `getattr()`.
+- [370](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/370): `OverlayFs` handles `FUSE_SYNCFS` by syncing its upper layer, the
+  only one it writes to. Without an upper layer it answers success.
 - [344](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/344): Handle `FUSE_SYNCFS` (protocol 7.34), which virtiofs sends
   when the guest syncs the file system. Since Linux 6.18 fuseblk mounts send it
   too. The new `FileSystem::syncfs()` defaults to `ENOSYS`, after which the
