@@ -108,6 +108,11 @@
   thread pool when that is enabled. There it is opt-in through
   `Config::allow_syncfs`, because an unprivileged guest could otherwise force
   writeback of the whole backing file system; the default answer is `ENOSYS`.
+- [370](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/370): `OverlayFs` forwards `FUSE_SYNCFS` to its upper layer's root inode
+  and returns the result. With no upper layer, it returns success without syncing
+  anything. A passthrough upper requires `Config::allow_syncfs` and syncs only
+  the host filesystem containing that root, not separate filesystems mounted
+  beneath it.
 - [304](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/304): Give FreeBSD a verification path. The Linux wire-format ABI
   body moves out of `fuse_abi_linux.rs` into a shared `fuse_abi_wire.rs`
   (each per-OS prelude re-exports the libc names the body uses), and a new
