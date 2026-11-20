@@ -65,6 +65,9 @@
   `Vfs` passes them on, and answers with `getattr()` for the pseudo file system and for backends
   without `statx()`. `PassthroughFs` serves them with the host `statx()` on Linux, and `OverlayFs`
   forwards them to the layer that holds the file, like `getattr()`.
+- [366](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/366): `Server::set_max_background()`, `Server::set_congestion_threshold()` and
+  `Server::set_max_readahead()` set the background request limits and the
+  readahead of the INIT reply. The defaults keep the values sent before.
 - [304](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/304): Give FreeBSD a verification path. The Linux wire-format ABI
   body moves out of `fuse_abi_linux.rs` into a shared `fuse_abi_wire.rs`
   (each per-OS prelude re-exports the libc names the body uses), and a new
