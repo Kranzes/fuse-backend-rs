@@ -398,7 +398,7 @@
 - [329](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/329): The servers no longer reply to NOTIFY_REPLY. The kernel takes no reply to it, and
   sends it under the unique number that the server picked for NOTIFY_RETRIEVE, so a reply could
   end another request.
-- [NNN](link): With `allow_direct_io` off, a create with O_DIRECT no longer opens the new host
+- [322](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/322): With `allow_direct_io` off, a create with O_DIRECT no longer opens the new host
   file with O_DIRECT, which made buffered IO on it fail with EINVAL. `PassthroughFs::create()`
   now builds the host open flags with the same helper as `open_inode()`.
 - [385](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/385): tokio-uring doesn't cancel an IO whose future is dropped, so the kernel went on
