@@ -233,7 +233,8 @@
   Each worker runs an async runtime and keeps up to one request per ring entry in flight, so
   handlers that wait don't hold up the worker's other requests.
   Its queues get `entries_per_queue` pool buffers, because a request keeps its buffer
-  while its handler waits.
+  while its handler waits. A worker lets its runtime park every 64 requests, so the timers and
+  tokio-uring IO that handlers wait for still run while requests keep coming.
 
 ### Changed
 - [330](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/330): `FileSystem::notify_reply()` takes the retrieved data and returns nothing, which
