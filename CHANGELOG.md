@@ -336,9 +336,6 @@
   Each worker runs an async runtime and keeps up to one request per ring entry in flight, so
   handlers that wait don't hold up the worker's other requests.
   By default its queues get a pool buffer per entry, because a request keeps its buffer
-  while its handler waits. A worker lets its runtime park every 64 requests, so the timers and
-  tokio-uring IO that handlers wait for still run while requests keep coming.
-  Its queues get `entries_per_queue` pool buffers, because a request keeps its buffer
   while its handler waits.
 - [337](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/337): The passthrough test daemon takes `--serving sync|async|uring`, `--runtime
   tokio|uring`, `--no-writeback` and `--kernel-passthrough`. CI also runs xfstests nightly with
