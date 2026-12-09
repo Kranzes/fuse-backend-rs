@@ -2967,4 +2967,61 @@ mod tests {
 
         fs.releasedir(&ctx, dir, 0, handle).unwrap();
     }
+
+    // STATX goes to the layer that holds the file, like getattr(), so a
+    // lower file keeps its birth time instead of the mount losing STATX to
+    // one ENOSYS. Both the handle-less and the open-handle path are covered.
+    #[test]
+    fn test_statx() {
+        use fuse_backend_core::abi::fuse_abi::{STATX_BASIC_STATS, STATX_BTIME};
+        use fuse_backend_passthrough::{Config as PassthroughConfig, PassthroughFs};
+        use std::os::unix::fs::MetadataExt;
+
+        let lower = TempDir::new().unwrap();
+        let upper = TempDir::new().unwrap();
+        let path = lower.as_path().join("f");
+        std::fs::write(&path, b"data").unwrap();
+        let layer = |root: &TempDir| -> Arc<BoxedLayer> {
+            let fs = PassthroughFs::<()>::new(PassthroughConfig {
+                root_dir: root.as_path().to_str().unwrap().to_string(),
+                xattr: true,
+                ..Default::default()
+            })
+            .unwrap();
+            fs.import().unwrap();
+            Arc::new(Box::new(fs))
+        };
+        let fs = OverlayFs::new(
+            Some(layer(&upper)),
+            vec![layer(&lower)],
+            Config {
+                do_import: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        fs.import().unwrap();
+
+        let ctx = Context::default();
+        let name = CString::new("f").unwrap();
+        let entry = fs.lookup(&ctx, FUSE_ROOT_ID, &name).unwrap();
+        let (handle, _, _) = fs
+            .open(&ctx, entry.inode, libc::O_RDONLY as u32, 0)
+            .unwrap();
+        let mask = STATX_BASIC_STATS | STATX_BTIME;
+        let md = std::fs::metadata(&path).unwrap();
+        for handle in [None, handle] {
+            let (sx, _) = fs.statx(&ctx, entry.inode, handle, 0, mask).unwrap();
+            assert_eq!(sx.mask & STATX_BASIC_STATS, STATX_BASIC_STATS);
+            assert_eq!((sx.ino, sx.size, sx.nlink), (md.ino(), 4, 1));
+            assert_eq!(u32::from(sx.mode), md.mode());
+            // Not every file system has birth times.
+            if let Ok(btime) = md.created() {
+                assert_ne!(sx.mask & STATX_BTIME, 0);
+                let sx_btime = std::time::UNIX_EPOCH
+                    + std::time::Duration::new(sx.btime.tv_sec as u64, sx.btime.tv_nsec);
+                assert_eq!(sx_btime, btime);
+            }
+        }
+    }
 }
