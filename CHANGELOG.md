@@ -47,6 +47,9 @@
 - [333](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/333): `OpenOptions::PARALLEL_DIRECT_WRITES` (`FOPEN_PARALLEL_DIRECT_WRITES`, protocol
   7.38, Linux 6.2) lets the kernel send direct writes to one file concurrently. `PassthroughFs`
   sets it on every open it answers with `DIRECT_IO`.
+- [369](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/369): With `async-io`, `Server` has async variants of the notification helpers, such as
+  `async_notify_store()`, which write through the async methods of the writer.
+  `FuseDevWriter::async_commit()` now calls `commit()`, so it fails with the errno of the write.
 - [330](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/330): `Server` sends the other FUSE notifications: `notify_delete()`,
   `notify_store()`, `notify_retrieve()`, `notify_expire_entry()` (Linux 6.2, needs
   `FsOptions::HAS_EXPIRE_ONLY`, which `Vfs` now negotiates), `notify_increment_epoch()` (Linux
