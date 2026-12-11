@@ -1827,6 +1827,7 @@ mod tests {
             root_dir: source.as_path().to_str().unwrap().to_string(),
             do_import: true,
             xattr: true,
+            allow_syncfs: true,
             ..Default::default()
         };
         let fs = PassthroughFs::<()>::new_shared(cfg).unwrap();
@@ -2926,6 +2927,21 @@ mod tests {
                 count == 1
             });
         });
+    }
+
+    // With the default config, async_syncfs answers ENOSYS like syncfs, on the
+    // inline path without the thread pool.
+    #[test]
+    fn test_async_syncfs_default_off() {
+        let source = TempDir::new().unwrap();
+        let fs = PassthroughFs::<()>::new_shared(Config {
+            root_dir: source.as_path().to_str().unwrap().to_string(),
+            ..Default::default()
+        })
+        .unwrap();
+        let ctx = prepare_context();
+        let err = async_runtime::block_on(fs.async_syncfs(&ctx, ROOT_ID)).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(libc::ENOSYS));
     }
 
     // With the thread pool enabled, the pool serves the node, xattr and file

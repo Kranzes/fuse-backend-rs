@@ -578,6 +578,10 @@ pub trait FileSystem {
     /// virtiofs sends this with the root inode when the guest syncs the file system. Since
     /// Linux 6.18 fuseblk mounts send it too.
     /// If this method returns `ENOSYS`, the kernel stops sending it.
+    ///
+    /// Serving it lets an unprivileged guest force writeback of the whole backing file
+    /// system by looping `sync()`, so implementations should make it opt-in or limit how
+    /// often they run it.
     fn syncfs(&self, ctx: &Context, inode: Self::Inode) -> io::Result<()> {
         Err(io::Error::from_raw_os_error(libc::ENOSYS))
     }
