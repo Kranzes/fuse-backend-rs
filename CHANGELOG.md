@@ -92,7 +92,9 @@
   kernel stops sending it. `AsyncFileSystem::async_syncfs()` calls `syncfs()`
   by default. `Vfs` syncs every mounted backend when asked for its root, and
   `PassthroughFs` calls `syncfs(2)` on the shared directory, from the async
-  thread pool when that is enabled.
+  thread pool when that is enabled. There it is opt-in through
+  `Config::allow_syncfs`, because an unprivileged guest could otherwise force
+  writeback of the whole backing file system; the default answer is `ENOSYS`.
 - [304](https://github.com/cloud-hypervisor/fuse-backend-rs/pull/304): Give FreeBSD a verification path. The Linux wire-format ABI
   body moves out of `fuse_abi_linux.rs` into a shared `fuse_abi_wire.rs`
   (each per-OS prelude re-exports the libc names the body uses), and a new

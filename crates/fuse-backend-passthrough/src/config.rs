@@ -231,6 +231,17 @@ pub struct Config {
     ///
     /// The default value for this option is `false`.
     pub allow_idmap: bool,
+
+    /// Whether to serve `FUSE_SYNCFS` on Linux. `syncfs(2)` writes back the
+    /// whole file system that backs the shared directory, not just the
+    /// directory itself, and an unprivileged guest can loop `sync()`, so
+    /// serving it lets a guest force host-wide writeback and tie up daemon
+    /// workers. When this is off, `syncfs()` answers `ENOSYS`, after which
+    /// the kernel stops sending `FUSE_SYNCFS`, unless another backend under
+    /// the same `Vfs` serves it.
+    ///
+    /// The default is `false`.
+    pub allow_syncfs: bool,
 }
 
 impl Default for Config {
@@ -258,6 +269,7 @@ impl Default for Config {
             allow_mmap: false,
             uring_zero_copy: false,
             allow_idmap: false,
+            allow_syncfs: false,
         }
     }
 }

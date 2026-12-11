@@ -1690,6 +1690,11 @@ impl<S: BitmapSlice + Send + Sync> FileSystem for PassthroughFs<S> {
 
     #[cfg(target_os = "linux")]
     fn syncfs(&self, _ctx: &Context, inode: Inode) -> io::Result<()> {
+        // An unprivileged guest can loop sync() and force host-wide writeback,
+        // so only serve SYNCFS when the deployment opts in.
+        if !self.cfg.allow_syncfs {
+            return Err(io::Error::from_raw_os_error(libc::ENOSYS));
+        }
         // syncfs(2) rejects the O_PATH descriptor that the inode keeps.
         let file = self.open_inode(inode, libc::O_RDONLY)?;
         // SAFETY: syncfs() takes no pointers, and `file` is open for the call.
@@ -2394,15 +2399,26 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn test_syncfs() {
         let source = TempDir::new().unwrap();
-        let fs = PassthroughFs::<()>::new(Config {
-            root_dir: source.as_path().to_str().unwrap().to_string(),
-            ..Default::default()
-        })
-        .unwrap();
-        fs.import().unwrap();
-        fs.syncfs(&prepare_context(), ROOT_ID).unwrap();
+        for allow_syncfs in [false, true] {
+            let fs = PassthroughFs::<()>::new(Config {
+                root_dir: source.as_path().to_str().unwrap().to_string(),
+                do_import: false,
+                allow_syncfs,
+                ..Default::default()
+            })
+            .unwrap();
+            fs.import().unwrap();
+            let res = fs.syncfs(&prepare_context(), ROOT_ID);
+            if allow_syncfs {
+                res.unwrap();
+            } else {
+                // The default answers ENOSYS, so the kernel stops sending SYNCFS.
+                assert_eq!(res.unwrap_err().raw_os_error(), Some(libc::ENOSYS));
+            }
+        }
     }
 
     #[test]
