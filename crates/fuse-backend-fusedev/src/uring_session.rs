@@ -6335,7 +6335,7 @@ mod tests {
     }
 
     /// Like `mount_uring()` with 2 workers and 2 entries per queue, but
-    /// return None also where fusectl isn't mounted.
+    /// return None also where the abort file doesn't open.
     fn mount_with_fusectl<F: FileSystem + Send + Sync + 'static>(
         server: Arc<Server<F>>,
         mnt: &std::path::Path,
@@ -6349,11 +6349,8 @@ mod tests {
             ..Default::default()
         };
         let serving = mount_uring(server, mnt, cfg, start)?;
-        if ConnectionAbort::new(serving.session.mountpoint())
-            .path
-            .is_none()
-        {
-            eprintln!("fusectl isn't mounted, skipping");
+        if let Err(e) = ConnectionAbort::new(&serving.session).file {
+            eprintln!("can't open the fusectl abort file ({e}), skipping");
             return None;
         }
         Some(serving)
