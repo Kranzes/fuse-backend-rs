@@ -27,6 +27,7 @@ mod fusedev_tests {
     use fuse_backend_rs::api::{Vfs, VfsOptions};
     use fuse_backend_rs::passthrough::{BackingFiles, Config, PassthroughFs};
     use fuse_backend_rs::transport::{fuse_backing_close, fuse_backing_open, FuseSession};
+    use nix::fcntl::{fallocate, FallocateFlags};
     use nix::sys::mman::{mmap, munmap, MapFlags, ProtFlags};
     use vmm_sys_util::tempdir::TempDir;
     use vmm_sys_util::tempfile::TempFile;
@@ -459,6 +460,72 @@ mod fusedev_tests {
             assert_eq!((reads, writes), (0, 1));
             assert_eq!((flushes_open, flushes), (0, 1));
         });
+    }
+
+    /// With `Config::preallocate` as well, a truncate that grows a file, a write past its end
+    /// and a punched hole leave the host file without holes, in the temporary directory and on
+    /// tmpfs.
+    #[test]
+    fn integration_kernel_passthrough_preallocate() {
+        const MIB: u64 = 1 << 20;
+        let mut sources = vec![TempDir::new().unwrap()];
+        match nix::sys::statfs::statfs("/dev/shm") {
+            Ok(st) if st.filesystem_type() == nix::sys::statfs::TMPFS_MAGIC => {
+                sources.push(TempDir::new_in(std::path::Path::new("/dev/shm")).unwrap())
+            }
+            _ => eprintln!("/dev/shm isn't tmpfs, skipping tmpfs"),
+        }
+        for source in sources {
+            let host_path = source.as_path().join("file");
+            std::fs::write(&host_path, b"").unwrap();
+
+            let Some((se, mountpoint, fuse_file)) = mount_session(false) else {
+                return;
+            };
+            let files = DeviceFiles::new(fuse_file);
+            let mut fs = PassthroughFs::<()>::new(Config {
+                root_dir: source.as_path().to_string_lossy().to_string(),
+                passthrough_direct_writes: true,
+                preallocate: true,
+                ..Default::default()
+            })
+            .unwrap();
+            fs.set_backing_files(files.clone());
+            let (handle, _) = serve(&se, Arc::new(fs));
+
+            // The bytes of the host file that a step left without space, if any.
+            let hole = || {
+                let md = std::fs::metadata(&host_path).unwrap();
+                md.len().saturating_sub(md.blocks() * 512)
+            };
+            let result = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(mountpoint.as_path().join("file"))
+                .and_then(|file| {
+                    file.set_len(MIB)?;
+                    let grown = hole();
+                    file.write_all_at(&[1; 4096], 2 * MIB)?;
+                    let written = hole();
+                    let punch =
+                        FallocateFlags::FALLOC_FL_PUNCH_HOLE | FallocateFlags::FALLOC_FL_KEEP_SIZE;
+                    fallocate(&file, punch, 0, MIB as i64)?;
+                    Ok((grown, written, hole()))
+                });
+            let result = if files.eperm.load(Ordering::Relaxed) {
+                Some(Err(io::Error::from_raw_os_error(libc::EPERM)))
+            } else if files.opened.load(Ordering::Relaxed) == 0 {
+                None
+            } else {
+                Some(result)
+            };
+
+            stop(se, handle);
+            check_with(result, |holes| {
+                assert_eq!(holes, (0, 0, 0), "in {:?}", source.as_path());
+                assert_eq!(std::fs::metadata(&host_path).unwrap().len(), 2 * MIB + 4096);
+            });
+        }
     }
 
     #[cfg(feature = "async-io")]
