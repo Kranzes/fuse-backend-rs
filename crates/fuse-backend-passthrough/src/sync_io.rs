@@ -502,26 +502,40 @@ impl<S: BitmapSlice + Send + Sync> PassthroughFs<S> {
             }
             _ => {}
         };
+        // Kernel passthrough rejects the zero-copy option.
+        if backing_id.is_some() {
+            opts = self.passthrough_options(flags);
+        } else {
+            opts |= zero_copy;
+        }
         // Writes go to the host file at their own offsets, and no per-file state needs them in
         // order, so the kernel may send direct writes to one file concurrently.
         opts.set(
             OpenOptions::PARALLEL_DIRECT_WRITES,
             opts.contains(OpenOptions::DIRECT_IO),
         );
-        // A passthrough open gets no other option. The kernel fails one with `KEEP_CACHE`, and
-        // the backing file has its own page cache anyway. `DIRECT_IO` would send reads and writes
-        // through the daemon. The kernel opens the backing file with the client's open flags, so
-        // an O_DIRECT open still does direct IO on the host. Changing O_DIRECT later with fcntl()
-        // only reaches the backing file for async IO, which carries the flag per call.
-        if backing_id.is_some() {
-            opts = OpenOptions::PASSTHROUGH;
-        }
-        // Kernel passthrough serves the IO itself, without the daemon.
-        if backing_id.is_none() {
-            opts |= zero_copy;
-        }
 
         Ok((Some(handle), opts, backing_id))
+    }
+
+    /// The options of an open with `flags` that passes through to a backing file. The kernel
+    /// fails a passthrough open with any option but `DIRECT_IO`, `PARALLEL_DIRECT_WRITES` and
+    /// `NOFLUSH`, and the backing file has its own page cache anyway. With
+    /// `Config::passthrough_direct_writes`, opens for writing get `DIRECT_IO`, which sends reads
+    /// and writes through the daemon and only mmap to the backing file, and read-only opens get
+    /// `NOFLUSH`.
+    ///
+    /// The kernel opens the backing file with the client's open flags, so an O_DIRECT open still
+    /// does direct IO on the host. Changing O_DIRECT later with fcntl() only reaches the backing
+    /// file for async IO, which carries the flag per call.
+    fn passthrough_options(&self, flags: u32) -> OpenOptions {
+        if !self.cfg.passthrough_direct_writes {
+            OpenOptions::PASSTHROUGH
+        } else if flags & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32 {
+            OpenOptions::PASSTHROUGH | OpenOptions::NOFLUSH
+        } else {
+            OpenOptions::PASSTHROUGH | OpenOptions::DIRECT_IO
+        }
     }
 
     /// The option that asks for FUSE-over-io_uring zero-copy on a file opened
@@ -569,19 +583,16 @@ impl<S: BitmapSlice + Send + Sync> PassthroughFs<S> {
             CachePolicy::Always => opts |= OpenOptions::KEEP_CACHE,
             _ => {}
         };
-        // Like in `do_open()`, direct writes may run concurrently, and a passthrough open
-        // gets no other option.
+        if backing_id.is_some() {
+            opts = self.passthrough_options(flags);
+        } else {
+            opts |= zero_copy;
+        }
+        // Like in `do_open()`, direct writes may run concurrently.
         opts.set(
             OpenOptions::PARALLEL_DIRECT_WRITES,
             opts.contains(OpenOptions::DIRECT_IO),
         );
-        if backing_id.is_some() {
-            opts = OpenOptions::PASSTHROUGH;
-        }
-        // Kernel passthrough serves the IO itself, without the daemon.
-        if backing_id.is_none() {
-            opts |= zero_copy;
-        }
 
         (entry, ret_handle, opts, backing_id)
     }
@@ -829,13 +840,14 @@ impl<S: BitmapSlice + Send + Sync> FileSystem for PassthroughFs<S> {
         self.passthrough.store(false, Ordering::Relaxed);
         if self.kernel_passthrough.is_some() && capable.contains(FsOptions::PASSTHROUGH) {
             // The kernel ignores FUSE_PASSTHROUGH along with FUSE_WRITEBACK_CACHE, and needs open
-            // requests to get the backing ids. Passthrough writes skip the seal_size check. The
-            // Never and Metadata cache policies want FOPEN_DIRECT_IO, which passthrough opens drop.
-            // The kernel opens the backing file with the client's O_DIRECT, which
+            // requests to get the backing ids. Passthrough writes skip the seal_size check, unless
+            // passthrough_direct_writes sends them to the daemon. The Never and Metadata cache
+            // policies want FOPEN_DIRECT_IO, which passthrough opens drop, at least the read-only
+            // ones. The kernel opens the backing file with the client's O_DIRECT, which
             // allow_direct_io = false would filter out.
             if self.writeback.load(Ordering::Relaxed)
                 || self.no_open.load(Ordering::Relaxed)
-                || self.seal_size.load(Ordering::Relaxed)
+                || (self.seal_size.load(Ordering::Relaxed) && !self.cfg.passthrough_direct_writes)
                 || !self.cfg.allow_direct_io
                 || matches!(
                     self.cfg.cache_policy,

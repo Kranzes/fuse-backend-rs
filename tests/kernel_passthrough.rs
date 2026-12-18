@@ -11,6 +11,7 @@ mod fusedev_tests {
     use std::ffi::CStr;
     use std::fs::File;
     use std::io::{self, Write};
+    use std::num::NonZeroUsize;
     use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
     use std::os::unix::io::{AsRawFd, BorrowedFd};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,6 +27,7 @@ mod fusedev_tests {
     use fuse_backend_rs::api::{Vfs, VfsOptions};
     use fuse_backend_rs::passthrough::{BackingFiles, Config, PassthroughFs};
     use fuse_backend_rs::transport::{fuse_backing_close, fuse_backing_open, FuseSession};
+    use nix::sys::mman::{mmap, munmap, MapFlags, ProtFlags};
     use vmm_sys_util::tempdir::TempDir;
     use vmm_sys_util::tempfile::TempFile;
 
@@ -126,29 +128,43 @@ mod fusedev_tests {
         Some((fs, se, mountpoint))
     }
 
-    /// Counts the READ and WRITE requests the server handles.
+    /// Counts the READ, WRITE and FLUSH requests the server handles.
     #[derive(Default)]
-    struct DataRequests(AtomicUsize);
+    struct Requests {
+        reads: AtomicUsize,
+        writes: AtomicUsize,
+        flushes: AtomicUsize,
+    }
 
-    impl MetricsHook for DataRequests {
+    impl Requests {
+        fn data(&self) -> usize {
+            self.reads.load(Ordering::Relaxed) + self.writes.load(Ordering::Relaxed)
+        }
+    }
+
+    impl MetricsHook for Requests {
         fn collect(&self, ih: &InHeader) {
-            if ih.opcode == Opcode::Read as u32 || ih.opcode == Opcode::Write as u32 {
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
+            let counter = match Opcode::from(ih.opcode) {
+                Opcode::Read => &self.reads,
+                Opcode::Write => &self.writes,
+                Opcode::Flush => &self.flushes,
+                _ => return,
+            };
+            counter.fetch_add(1, Ordering::Relaxed);
         }
 
         fn release(&self, _oh: Option<&OutHeader>) {}
     }
 
-    /// Serve the requests of `se` with the sync server on a thread, counting the READ and WRITE
-    /// requests.
+    /// Serve the requests of `se` with the sync server on a thread, counting the READ, WRITE and
+    /// FLUSH requests.
     fn serve<F: FileSystem + Send + Sync + 'static>(
         se: &FuseSession,
         fs: Arc<F>,
-    ) -> (JoinHandle<()>, Arc<DataRequests>) {
+    ) -> (JoinHandle<()>, Arc<Requests>) {
         let server = Server::new(fs);
         server.set_max_stack_depth(2).unwrap();
-        let requests = Arc::new(DataRequests::default());
+        let requests = Arc::new(Requests::default());
         let hook = requests.clone();
         let mut ch = se.new_channel().unwrap();
         let handle = thread::spawn(move || {
@@ -301,7 +317,7 @@ mod fusedev_tests {
             Ok(_) if files.opened.load(Ordering::Relaxed) == 0 => None,
             result => Some(result),
         };
-        let data_requests = requests.0.load(Ordering::Relaxed);
+        let data_requests = requests.data();
 
         stop(se, handle);
         check_with(result, |block| {
@@ -358,13 +374,90 @@ mod fusedev_tests {
         } else {
             Some(result)
         };
-        let data_requests = requests.0.load(Ordering::Relaxed);
+        let data_requests = requests.data();
 
         stop(se, handle);
         check_with(result, |data| {
             assert_eq!(&data, b"passed through");
             assert_eq!(data_requests, 0);
             assert_eq!(std::fs::read(&host_path).unwrap(), b"passed through!");
+        });
+    }
+
+    /// With `Config::passthrough_direct_writes`, a file opened for writing sends its writes to
+    /// the server and maps the host file, while a read-only open of the same file passes its
+    /// reads through and closes without FLUSH.
+    #[test]
+    fn integration_kernel_passthrough_direct_writes() {
+        let source = TempDir::new().unwrap();
+        let host_path = source.as_path().join("file");
+        std::fs::write(&host_path, [1u8; 8192]).unwrap();
+
+        let Some((se, mountpoint, fuse_file)) = mount_session(false) else {
+            return;
+        };
+        let files = DeviceFiles::new(fuse_file);
+        let mut fs = PassthroughFs::<()>::new(Config {
+            root_dir: source.as_path().to_string_lossy().to_string(),
+            passthrough_direct_writes: true,
+            ..Default::default()
+        })
+        .unwrap();
+        fs.set_backing_files(files.clone());
+        let (handle, requests) = serve(&se, Arc::new(fs));
+
+        // Write the first block through a shared mapping and the second with write(), then read
+        // the file through a read-only open while the other one is still open and mapped.
+        let path = mountpoint.as_path().join("file");
+        let result = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .and_then(|rw| {
+                let len = NonZeroUsize::new(8192).unwrap();
+                // SAFETY: a new shared mapping of `rw`, unmapped below.
+                let addr = unsafe {
+                    mmap(
+                        None,
+                        len,
+                        ProtFlags::PROT_READ | ProtFlags::PROT_WRITE,
+                        MapFlags::MAP_SHARED,
+                        &rw,
+                        0,
+                    )
+                }?;
+                // SAFETY: the mapping covers 8192 writable bytes.
+                unsafe { std::ptr::write_bytes(addr.cast::<u8>().as_ptr(), 2, 4096) };
+                let written = rw.write_all_at(&[3; 4096], 4096);
+                let read = std::fs::read(&path);
+                // SAFETY: `addr` and `len` are those of the mapping above.
+                unsafe { munmap(addr, len.get()) }?;
+                written?;
+                let read = read?;
+                // Only the close of `rw` sends FLUSH.
+                let flushes = requests.flushes.load(Ordering::Relaxed);
+                drop(rw);
+                Ok((read, flushes, requests.flushes.load(Ordering::Relaxed)))
+            });
+        let result = if files.eperm.load(Ordering::Relaxed) {
+            Some(Err(io::Error::from_raw_os_error(libc::EPERM)))
+        } else if files.opened.load(Ordering::Relaxed) == 0 {
+            None
+        } else {
+            Some(result)
+        };
+        let (reads, writes) = (
+            requests.reads.load(Ordering::Relaxed),
+            requests.writes.load(Ordering::Relaxed),
+        );
+
+        stop(se, handle);
+        check_with(result, |(data, flushes_open, flushes)| {
+            assert_eq!(data[..4096], [2; 4096]);
+            assert_eq!(data[4096..], [3; 4096]);
+            assert_eq!(std::fs::read(&host_path).unwrap(), data);
+            assert_eq!((reads, writes), (0, 1));
+            assert_eq!((flushes_open, flushes), (0, 1));
         });
     }
 

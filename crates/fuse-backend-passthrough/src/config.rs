@@ -248,6 +248,20 @@ pub struct Config {
     ///
     /// The default is `false`.
     pub allow_syncfs: bool,
+
+    /// Whether files opened for writing pass only their mmap through to the backing file when
+    /// kernel passthrough is on, see `PassthroughFs::set_backing_files()`. Their opens get
+    /// `OpenOptions::DIRECT_IO` and `PARALLEL_DIRECT_WRITES` along with `PASSTHROUGH`, so the
+    /// kernel sends their reads and writes to the daemon, which then allocates the host memory
+    /// or blocks that writes take. A shared mmap still writes the backing file directly, and its
+    /// first write to a hole allocates for the writer. Read-only opens pass reads and mmap
+    /// through as before, and get `OpenOptions::NOFLUSH`, because they have nothing to flush.
+    ///
+    /// A shared mmap can't change the size of a file, so with this option `seal_size` no longer
+    /// turns passthrough off.
+    ///
+    /// The default is `false`.
+    pub passthrough_direct_writes: bool,
 }
 
 impl Default for Config {
@@ -276,6 +290,7 @@ impl Default for Config {
             uring_zero_copy: false,
             allow_idmap: false,
             allow_syncfs: false,
+            passthrough_direct_writes: false,
         }
     }
 }
