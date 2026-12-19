@@ -864,6 +864,14 @@ impl<S: BitmapSlice + Send + Sync> FileSystem for PassthroughFs<S> {
         {
             opts |= capable & FsOptions::SETXATTR_EXT;
         }
+        // Without BIG_WRITES or MAX_PAGES the server caps writes at 4 KiB, so mirror these like
+        // the Vfs defaults do, except ASYNC_DIO. With it the kernel sends the chunks of a direct
+        // write concurrently, and an O_APPEND host fd appends them in the order served.
+        opts |= capable & (FsOptions::ASYNC_READ | FsOptions::BIG_WRITES);
+        #[cfg(not(target_os = "macos"))]
+        {
+            opts |= capable & (FsOptions::MAX_PAGES | FsOptions::PARALLEL_DIROPS);
+        }
         // The kernel fails a shared mmap of a file opened with DIRECT_IO with ENODEV unless
         // DIRECT_IO_ALLOW_MMAP was negotiated. Under Auto and Always only an explicit O_DIRECT
         // open gets that reply, so mirror the flag for them unconditionally. Under Never and
